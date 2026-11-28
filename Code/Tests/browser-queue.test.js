@@ -113,6 +113,32 @@ test('a disconnection before a click reopens once, reuses GPT output and advance
   }
 });
 
+test('batch preparation passes retained errors and still restarts a later disconnected browser once', async () => {
+  const f = await fixture(['122', '90']);
+  f.job = f.store.enableBatchReview(f.job.id);
+  try {
+    const operationsForPage = (page) => ({
+      ...f.operationsForPage(page),
+      extract: async (id) => {
+        if (id === '122') throw new Error('No unique citation ID');
+        if (page.attempt === 1) throw new Error(closed);
+        return study(id);
+      },
+    });
+    const items = await runBrowserQueue({ ...f, operationsForPage });
+    assert.deepEqual(
+      items.map((i) => i.state),
+      ['error', 'recommended'],
+    );
+    assert.deepEqual(f.calls, { api: ['90'], votes: [], opens: 2, closes: 2 });
+    await runBrowserQueue({ ...f, operationsForPage });
+    assert.deepEqual(f.calls, { api: ['90'], votes: [], opens: 2, closes: 2 });
+    assert.deepEqual(f.store.item(f.job.id, '122'), items[0]);
+  } finally {
+    f.store.close();
+  }
+});
+
 test('a previously saved browser interruption resumes automatically using its retained answer', async () => {
   const f = await fixture(['122']);
   try {

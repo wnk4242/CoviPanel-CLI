@@ -1,5 +1,6 @@
 import { decisionMap } from './decisions.js';
 import { hash } from './profiles.js';
+import { deferredPreparation } from './screening-errors.js';
 
 // Human edits are separate from the immutable, reusable AI response.
 export function recommendationText(recommendation) {
@@ -75,7 +76,11 @@ export function awaitingBatchConfirmation(items, mode) {
   return (
     mode === 'review-all' &&
     items.length > 0 &&
-    items.every((item) => ['recommended', 'completed', 'skipped', 'saved'].includes(item.state)) &&
+    items.every(
+      (item) =>
+        ['recommended', 'completed', 'skipped', 'saved'].includes(item.state) ||
+        deferredPreparation(item, mode),
+    ) &&
     items.some((item) => item.state === 'recommended' && !item.data.batchApproval)
   );
 }

@@ -13,6 +13,7 @@ import {
 import { validateProfile } from './profiles.js';
 import { reviewKey } from './project-history.js';
 import { finishedItem, requiresReview } from './states.js';
+import { deferredPreparation } from './screening-errors.js';
 import { screeningDevice } from './screening-device.js';
 import { savedDecisionIds, submissionCounts } from './saved-decisions.js';
 
@@ -256,7 +257,10 @@ export function pendingScreenings(store, project) {
         job,
         config: store.settings(job.id),
         remaining: items.filter(
-          (item) => !finishedItem(item, job.mode) && !saved.has(item.study_id),
+          (item) =>
+            !finishedItem(item, job.mode) &&
+            !deferredPreparation(item, job.mode) &&
+            !saved.has(item.study_id),
         ),
         lastActivity: items.reduce(
           (latest, item) => (item.updated_at > latest ? item.updated_at : latest),

@@ -2,6 +2,7 @@ import { studyHash } from './profiles.js';
 import { savedDecisionIds } from './saved-decisions.js';
 import { finishedItem, requiresReview } from './states.js';
 import { preparedItem, reviewedRecommendation } from './review-decisions.js';
+import { deferredPreparation } from './screening-errors.js';
 
 // All external work is injected so crash/restart semantics can be tested without live services.
 export async function runQueue({
@@ -23,14 +24,18 @@ export async function runQueue({
   store.recover(job.id);
   const saved = savedDecisionIds(store.db, config.reviewUrl);
   const batchApproved =
-    job.mode === 'review-all' && store.items(job.id).some((item) => item.data.batchApproval);
+    job.mode === 'review-all' &&
+    store.items(job.id).some((item) => !finishedItem(item, job.mode) && item.data.batchApproval);
   if (
     batchApproved &&
     store
       .items(job.id)
       .some(
         (item) =>
-          !finishedItem(item, job.mode) && !saved.has(item.study_id) && !item.data.batchApproval,
+          !finishedItem(item, job.mode) &&
+          !deferredPreparation(item, job.mode) &&
+          !saved.has(item.study_id) &&
+          !item.data.batchApproval,
       )
   )
     throw new Error('Batch confirmation is incomplete. Return to batch review before submission.');
@@ -48,8 +53,9 @@ export async function runQueue({
     if (job.mode === 'review-all' && !batchApproved && preparedItem(original, job.mode)) continue;
     if (requiresReview(original.state)) {
       log(
-        `Study #${original.study_id} is paused: ${original.data.error || 'An earlier request or vote has an unresolved outcome.'}`,
+        `Study #${original.study_id} ${deferredPreparation(original, job.mode) ? 'left for Review unfinished studies' : 'is paused'}: ${original.data.error || 'An earlier request or vote has an unresolved outcome.'}`,
       );
+      if (deferredPreparation(original, job.mode)) continue;
       break;
     }
     let data = { ...original.data };
@@ -120,6 +126,10 @@ export async function runQueue({
           recommendationRef: recommendation.ref,
           error: recommendation.record.error,
         });
+        if (deferredPreparation(store.item(job.id, id), job.mode)) {
+          log(`Study #${id} failed; kept for Review unfinished studies. Continuing the batch.`);
+          continue;
+        }
         break;
       }
       if (recommendation.record.studyHash !== studyHash(study))
@@ -173,6 +183,12 @@ export async function runQueue({
           ? { previousRecommendationId: error.previousRecommendationId }
           : {}),
       });
+      if (deferredPreparation(store.item(job.id, id), job.mode)) {
+        log(
+          `Study #${id} failed: ${error.message} Kept for Review unfinished studies. Continuing the batch.`,
+        );
+        continue;
+      }
       break;
     }
   }

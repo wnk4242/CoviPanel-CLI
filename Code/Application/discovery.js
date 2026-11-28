@@ -75,6 +75,7 @@ export async function discoverUnscreened(
   {
     existingVote = async () => null,
     savedDecision = () => false,
+    deferredStudy = () => false,
     log = () => {},
     shouldStop = () => false,
     chooseCount,
@@ -162,6 +163,13 @@ export async function discoverUnscreened(
         blocked.push({
           ...card,
           reason: 'Decision saved without submission; excluded from new batches.',
+        });
+        continue;
+      }
+      if (await deferredStudy(card.studyId)) {
+        blocked.push({
+          ...card,
+          reason: 'Failed screening retained in Review unfinished studies; no automatic retry.',
         });
         continue;
       }

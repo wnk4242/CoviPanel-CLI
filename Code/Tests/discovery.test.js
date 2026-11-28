@@ -79,6 +79,7 @@ function orchestrationRuntime(discover) {
       profileDir: 'fixture-profile',
       QueueStore: FixtureStore,
       savedDecisionIds: () => new Set(['9']),
+      deferredStudyIds: () => new Set(['8']),
       randomUUID: () => 'fixture-event',
       readProjectHistory: (file, reviewUrl) => ({ file, reviewUrl }),
       showScreen: (title, lines) => state.screens.push([title, lines]),
@@ -99,6 +100,8 @@ test('discovery orchestration validates quantity and records a clean read-only r
     assert.equal(await options.existingVote('2'), 'vote-2');
     assert.equal(options.savedDecision('9'), true);
     assert.equal(options.savedDecision('1'), false);
+    assert.equal(options.deferredStudy('8'), true);
+    assert.equal(options.deferredStudy('1'), false);
     assert.equal(await options.chooseCount(5), 3);
     return {
       reviewUrl: url,
@@ -163,6 +166,7 @@ test('read-only unscreened discovery fixtures', async (t) => {
     stalled = false,
     claim = false,
     saved = false,
+    deferred = false,
     chooseCount,
     screenUrl = url,
     countAfterMore = null,
@@ -195,6 +199,7 @@ test('read-only unscreened discovery fixtures', async (t) => {
         { ...config, reviewUrl: screenUrl },
         {
           savedDecision: (id) => saved && ['1', '2'].includes(id),
+          deferredStudy: (id) => deferred && ['1', '2'].includes(id),
           existingVote: async (id) =>
             claim && id === '2' ? { record: { status: 'uncertain' } } : null,
           chooseCount: chooseCount
@@ -258,6 +263,21 @@ test('read-only unscreened discovery fixtures', async (t) => {
     );
     assert.equal(r.blocked[0].studyId, '2');
   });
+  await t.test(
+    'failed studies stay out of fresh batches while later pages fill the request',
+    async () => {
+      const r = await scenario({ total: 5, deferred: true, chooseCount: async () => 2 });
+      assert.deepEqual(
+        r.studies.map((s) => s.studyId),
+        ['3', '4'],
+      );
+      assert.deepEqual(
+        r.blocked.map((s) => s.studyId),
+        ['1', '2'],
+      );
+      assert.ok(r.blocked.every((s) => /Review unfinished studies/.test(s.reason)));
+    },
+  );
   await t.test(
     'saved-only decisions are skipped across pages while collecting a fresh batch',
     async () => {

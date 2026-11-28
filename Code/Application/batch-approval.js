@@ -9,6 +9,7 @@ import { reviewDecision, rationaleParts, reviewedResponse } from './review-decis
 import { reviewBatch } from './batch-review.js';
 import { createTerminal } from './terminal-input.js';
 import { exportProjectHistory } from './history-export.js';
+import { deferredPreparation } from './screening-errors.js';
 
 const reviewDecisionOrder = { Maybe: 0, Include: 1, Exclude: 2 };
 
@@ -21,6 +22,7 @@ function entriesFor(store, jobIds) {
     for (const item of store.items(jobId)) {
       if (saved.has(item.study_id)) continue;
       if (['completed', 'skipped', 'saved'].includes(item.state)) continue;
+      if (deferredPreparation(item, job.mode)) continue;
       if (item.state !== 'recommended' || item.data.batchApproval)
         throw new Error(
           'Finish preparing this batch before reviewing it, or resume its confirmed submissions.',
@@ -94,7 +96,10 @@ export function readApprovalBatch(file, jobIds) {
   const store = new QueueStore(file);
   try {
     const entries = entriesFor(store, jobIds);
-    return { entries, fingerprint: fingerprint(entries) };
+    const deferred = jobIds.flatMap((id) =>
+      store.items(id).filter((item) => deferredPreparation(item, store.job(id).mode)),
+    );
+    return { entries, deferred, fingerprint: fingerprint(entries) };
   } finally {
     store.close();
   }
@@ -373,9 +378,16 @@ export async function reviewPendingBatch(
       .map((d) => `${decisionMap[d]}: ${entries.filter((e) => e.draft.decision === d).length}`)
       .join(' | ');
     const studyNumbers = entries.map((e) => `#${e.studyId}`).join(', ');
+    const deferredNotice = snapshot.deferred.length
+      ? [
+          `${snapshot.deferred.length} failed studies left for 6. Review unfinished studies: ${snapshot.deferred.map((item) => '#' + item.study_id).join(', ')}. These are not included in these decisions.`,
+          '',
+        ]
+      : [];
     const lines = entries.map((e) => [
       counts,
       '',
+      ...deferredNotice,
       studyNumbers,
       '',
       `Study #${e.studyId}: ${e.recommendation.study.title}`,

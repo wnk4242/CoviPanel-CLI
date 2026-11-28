@@ -73,6 +73,70 @@ test('queues parse IDs, ranges and pasted lines with deduplication and bounds', 
     assert.throws(() => parseIds(text));
 });
 
+test('batch preparation retains study errors and continues later abstracts without retrying failed requests', async () => {
+  for (const failure of ['extract', 'api', 'parse']) {
+    const s = await setup(['1', '2', '3'], 'review-all');
+    try {
+      const extract = s.operations.extract;
+      s.operations.extract = async (id) => {
+        if (id === '2' && failure === 'extract') {
+          s.calls.extract.push(id);
+          throw new Error('No unique displayed citation ID label.');
+        }
+        return extract(id);
+      };
+      const recommend = s.operations.recommend;
+      s.operations.recommend = async (id, source, reference, checkpoint) => {
+        if (id !== '2' || failure === 'extract')
+          return recommend(id, source, reference, checkpoint);
+        s.calls.api.push(id);
+        const failed = {
+          record: { runId: 'failed-2', status: 'api_error', error: 'Synthetic request failure' },
+        };
+        await checkpoint(failed);
+        if (failure === 'api') throw new Error('Synthetic request failure');
+        return failed;
+      };
+      await runQueue({ ...s, config, log: () => {} });
+      assert.deepEqual(
+        s.store.items(s.job.id).map((i) => i.state),
+        ['recommended', 'error', 'recommended'],
+      );
+      const failed = s.store.item(s.job.id, '2');
+      const calls = structuredClone(s.calls);
+      s.store.close();
+      s.store = new QueueStore(s.file);
+      await runQueue({ ...s, config, log: () => {} });
+      assert.deepEqual(s.calls, calls);
+      assert.deepEqual(s.calls.vote, []);
+      assert.deepEqual(s.store.item(s.job.id, '2'), failed);
+      assert.deepEqual(s.calls.api, failure === 'extract' ? ['1', '3'] : ['1', '2', '3']);
+    } finally {
+      s.store.close();
+    }
+  }
+});
+
+test('batch continuation passes interrupted API work but preserves possible votes and cooperative stop', async () => {
+  for (const stage of ['api', 'voting', 'stop']) {
+    const s = await setup(['1', '2'], 'review-all');
+    try {
+      s.store.update(s.job.id, '1', 'processing', {
+        stage: stage === 'stop' ? 'api' : stage,
+        recommendationRecord: { runId: 'interrupted', status: 'request_started' },
+        ...(stage === 'voting' ? { voteRecord: { status: 'uncertain' } } : {}),
+      });
+      await runQueue({ ...s, config, shouldStop: () => stage === 'stop', log: () => {} });
+      assert.equal(s.store.item(s.job.id, '1').state, 'needs_review');
+      assert.equal(s.store.item(s.job.id, '1').data.recommendationRecord.runId, 'interrupted');
+      assert.deepEqual(s.calls.api, stage === 'api' ? ['2'] : []);
+      assert.deepEqual(s.calls.vote, []);
+    } finally {
+      s.store.close();
+    }
+  }
+});
+
 test('automatic jobs submit once, skip retained claims and stop on uncertain results', async () => {
   const s = await setup(['1', '2', '3'], 'auto-vote');
   s.operations.existingVote = async (id) =>

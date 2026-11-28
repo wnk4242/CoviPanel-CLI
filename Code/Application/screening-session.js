@@ -6,6 +6,7 @@ import { showScreen } from './terminal-screen.js';
 import { finishedItem } from './states.js';
 import { loadProject, pendingScreenings } from './projects.js';
 import { awaitingBatchConfirmation } from './review-decisions.js';
+import { deferredPreparation } from './screening-errors.js';
 
 export async function startScreening(
   project,
@@ -40,8 +41,16 @@ export async function startScreening(
       : []),
   ];
   const finish = async (jobIds, browserMode) => {
+    let deferredCount;
     const prepared = new QueueStore(databaseFile);
     try {
+      deferredCount = jobIds.reduce(
+        (count, id) =>
+          count +
+          prepared.items(id).filter((item) => deferredPreparation(item, prepared.job(id).mode))
+            .length,
+        0,
+      );
       if (
         !jobIds.length ||
         jobIds.some((id) => {
@@ -49,7 +58,7 @@ export async function startScreening(
             mode = prepared.job(id).mode;
           return (
             !awaitingBatchConfirmation(items, mode) &&
-            items.some((item) => !finishedItem(item, mode))
+            items.some((item) => !finishedItem(item, mode) && !deferredPreparation(item, mode))
           );
         })
       )
@@ -75,7 +84,11 @@ export async function startScreening(
       const check = new QueueStore(databaseFile);
       let complete;
       try {
-        complete = check.items(id).every((item) => finishedItem(item, 'review-all'));
+        complete = check
+          .items(id)
+          .every(
+            (item) => finishedItem(item, 'review-all') || deferredPreparation(item, 'review-all'),
+          );
       } finally {
         check.close();
       }
@@ -86,7 +99,9 @@ export async function startScreening(
         return true;
       }
     }
-    await question('Batch submission finished. Press Enter to return to this project. ');
+    await question(
+      `Batch submission finished. ${deferredCount ? `${deferredCount} failed studies remain in 6. Review unfinished studies. ` : ''}Press Enter to return to this project. `,
+    );
     return true;
   };
   if (pending.length) {
@@ -149,7 +164,11 @@ export async function startScreening(
         const items = check.items(work.job.id);
         unfinished =
           !awaitingBatchConfirmation(items, check.job(work.job.id).mode) &&
-          items.some((item) => !finishedItem(item, check.job(work.job.id).mode));
+          items.some(
+            (item) =>
+              !finishedItem(item, check.job(work.job.id).mode) &&
+              !deferredPreparation(item, check.job(work.job.id).mode),
+          );
       } finally {
         check.close();
       }

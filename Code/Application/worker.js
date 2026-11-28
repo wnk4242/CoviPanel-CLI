@@ -32,6 +32,7 @@ import { browserOptions, openReviewBrowser } from './browser-mode.js';
 import { finishedItem, requiresReview } from './states.js';
 import { awaitingBatchConfirmation, preparedItem } from './review-decisions.js';
 import { loadProject } from './projects.js';
+import { deferredPreparation } from './screening-errors.js';
 
 function argumentsFor(args) {
   const [command, ...rest] = args;
@@ -224,7 +225,9 @@ try {
       await exportReport();
     } else if (
       args.command === 'resume' &&
-      (store.items(job.id).every((item) => finishedItem(item, job.mode)) ||
+      (store
+        .items(job.id)
+        .every((item) => finishedItem(item, job.mode) || deferredPreparation(item, job.mode)) ||
         awaitingBatchConfirmation(store.items(job.id), job.mode))
     ) {
       const awaitingReview = awaitingBatchConfirmation(store.items(job.id), job.mode);
@@ -374,7 +377,9 @@ try {
           shouldStop: () => stopping,
           log: (message) => {
             const items = store.items(job.id);
-            const submitting = items.some((item) => item.data.batchApproval);
+            const submitting = items.some(
+              (item) => !finishedItem(item, job.mode) && item.data.batchApproval,
+            );
             const done = items.filter((item) =>
               submitting ? finishedItem(item, job.mode) : preparedItem(item, job.mode),
             ).length;
@@ -398,7 +403,12 @@ try {
         if (!awaitingReview) printStatus();
         await exportReport({ quiet: awaitingReview });
       }
-      if (store.items(job.id).some((item) => requiresReview(item.state))) process.exitCode = 1;
+      if (
+        store
+          .items(job.id)
+          .some((item) => requiresReview(item.state) && !deferredPreparation(item, job.mode))
+      )
+        process.exitCode = 1;
     }
   }
 } catch (error) {

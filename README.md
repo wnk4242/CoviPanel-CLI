@@ -1,6 +1,6 @@
 # CoviPanel Command-line Edition
 
-**Title and abstract screening in Covidence · Version 1.1.1**
+**Title and abstract screening in Covidence · Version 1.2.0**
 
 CoviPanel supports title and abstract screening in Covidence for librarians, information specialists, and researchers conducting systematic reviews. The Windows command-line application combines artificial intelligence (AI) recommendations with researcher review, explicit submission confirmation, and a local decision history.
 
@@ -26,11 +26,19 @@ These screenshots render the application's screen output using [fictional demo r
 1. Select a Covidence review, then save its eligibility criteria and model settings.
 2. Specify a batch size and prepare AI recommendations for researcher review.
 3. Inspect the records and revise decisions or rationales where necessary.
-4. Press **S** to save decisions locally or **C** to request submission of the entire batch.
+4. Press **S** to save decisions locally or **C** to request submission of all prepared decisions.
 
 Both actions include unchanged and unvisited records and require **y/yes + Enter** confirmation. **Esc/Enter** preserves a pending batch for later review and submission. Records saved with **S** are excluded from subsequent screening batches. Confirmed **X** cancellation deletes eligible unsubmitted responses and edits without creating a response backup.
 
 ![CoviPanel batch review showing a fictional abstract, recommendation, rationale, and review controls](docs/screenshots/batch-review.png)
+
+## Failed studies and recovery
+
+If an abstract fails during preparation, CoviPanel continues with the remaining studies and retains the failure details and any saved response. Batch review lists omitted studies. **S**, **C**, and **X** apply only to the successfully prepared decisions; failed entries remain available under **6. Review unfinished studies** and are excluded from automatic retries and new batches, including after settings changes.
+
+To inspect a failure, select its list number and choose **1. Read saved response and failure details**. **2. Reset (check Covidence first)** checks the study online after explicit confirmation. A verified unvoted study is backed up and reset, making it eligible for a new batch; reset itself does not screen or vote. Saved responses may instead be recovered or reparsed using the technical worker commands. An explicit API retry may incur another charge.
+
+Browser disconnections retain the bounded restart behavior, and uncertain vote attempts still pause submission. A repaired study needs its own review and confirmation; it cannot inherit approvals from completed studies. Numbered article titles are also distinguished from the separate Covidence study identifier.
 
 ## Study history search
 

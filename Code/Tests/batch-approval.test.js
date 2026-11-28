@@ -33,10 +33,12 @@ import { spreadsheetLibrary } from '../Application/dependencies.js';
 import { reviewBatch } from '../Application/batch-review.js';
 import { createTerminal } from '../Application/terminal-input.js';
 import { startScreening } from '../Application/screening-session.js';
+import { deferredStudyIds } from '../Application/screening-errors.js';
+import { recoverBeforeClick } from '../Application/recovery.js';
 
 const original = (decision) =>
   `Decision: ${decision}\nPopulation: children\nIntervention: symptoms\nCondition: treatment\nStudyDesign: experiment\nRationale: Original explanation.`;
-async function fixture({ real = false } = {}) {
+async function fixture({ real = false, invalidResponseStudy } = {}) {
   const folder = await mkdtemp(path.join(os.tmpdir(), 'covipanel-approval-'));
   const file = path.join(folder, 'screening.sqlite');
   const profile = real ? 'standard' : 'demo';
@@ -64,6 +66,11 @@ async function fixture({ real = false } = {}) {
         create: async (request) => {
           const id = JSON.parse(request.input).study.studyId;
           calls.api.push(id);
+          if (id === invalidResponseStudy)
+            return {
+              status: 'completed',
+              output: [{ content: [{ type: 'output_text', text: 'Invalid synthetic response' }] }],
+            };
           return decisionResponse(decisions[id], original(decisions[id]));
         },
       },
@@ -102,6 +109,230 @@ async function fixture({ real = false } = {}) {
   const run = () => runQueue({ store, job, config, operations, log: () => {} });
   return { folder, file, store, job, config, calls, operations, run };
 }
+
+test('mixed batches review and seal only successful decisions while failures remain available', async () => {
+  for (const action of ['save', 'confirm', 'cancel']) {
+    const f = await fixture();
+    try {
+      const extract = f.operations.extract;
+      f.operations.extract = async (id) => {
+        if (id === '2') throw new Error('Synthetic unreadable citation');
+        return extract(id);
+      };
+      await f.run();
+      const failed = f.store.item(f.job.id, '2');
+      assert.equal(awaitingBatchConfirmation(f.store.items(f.job.id), f.job.mode), true);
+      const snapshot = readApprovalBatch(f.file, [f.job.id]);
+      assert.deepEqual(
+        snapshot.entries.map((e) => e.studyId),
+        ['1', '3'],
+      );
+      assert.deepEqual(
+        snapshot.deferred.map((i) => i.study_id),
+        ['2'],
+      );
+      await reviewPendingBatch('Fixture', f.file, [f.job.id], {
+        view: async (_name, pages) => {
+          assert.equal(pages.length, 2);
+          assert.ok(pages.every((p) => p.join('\n').includes('Review unfinished studies: #2')));
+          return true;
+        },
+      });
+      if (action === 'save') {
+        saveBatchWithoutSubmitting(f.file, [f.job.id], snapshot.fingerprint, f.config);
+        await exportProjectHistory(f.file, f.config.reviewUrl, { folder: f.folder });
+        const ExcelJS = await spreadsheetLibrary();
+        const book = new ExcelJS.Workbook();
+        await book.xlsx.readFile(path.join(f.folder, 'Decision History.xlsx'));
+        const savedOnly = book.getWorksheet('Saved-only');
+        assert.equal(savedOnly.rowCount, 3);
+        assert.deepEqual([savedOnly.getCell('A2').text, savedOnly.getCell('A3').text].sort(), [
+          '1',
+          '3',
+        ]);
+        const history = book.getWorksheet('Decision history');
+        assert.equal(history.rowCount, 4);
+        assert.ok(
+          history
+            .getRows(2, 3)
+            .some(
+              (row) =>
+                row.getCell(1).text === '2' &&
+                !['Yes', 'No', 'Maybe'].includes(row.getCell(3).text),
+            ),
+        );
+      } else if (action === 'confirm') {
+        confirmBatch(f.file, [f.job.id], snapshot.fingerprint, f.config);
+        await f.run();
+        assert.deepEqual(
+          f.calls.vote.map((v) => v.id),
+          ['1', '3'],
+        );
+      } else {
+        cancelBatch(f.file, [f.job.id], snapshot.fingerprint);
+        assert.deepEqual(
+          f.store.items(f.job.id).map((i) => i.study_id),
+          ['2'],
+        );
+      }
+      assert.deepEqual(f.store.item(f.job.id, '2'), failed);
+      assert.deepEqual(
+        readUnfinished(f.file, f.config.reviewUrl).map((e) => e.item.study_id),
+        ['2'],
+      );
+      assert.deepEqual(pendingScreenings(f.store, { reviewUrl: f.config.reviewUrl }), []);
+      assert.deepEqual([...deferredStudyIds(f.store.db, f.config.reviewUrl)], ['2']);
+      assert.deepEqual(
+        [
+          ...deferredStudyIds(
+            f.store.db,
+            f.config.reviewUrl.replace('/reviews/160676', '/reviews/999999'),
+          ),
+        ],
+        [],
+      );
+      if (action !== 'confirm') assert.deepEqual(f.calls.vote, []);
+      if (action === 'confirm') {
+        // A later explicit repair gets its own review, never the old batch approval.
+        recoverBeforeClick(
+          f.store,
+          f.job,
+          f.config,
+          '2',
+          'Reviewed and repaired citation extraction',
+        );
+        f.operations.extract = extract;
+        await f.run();
+        assert.deepEqual(f.calls.api, ['1', '3', '2']);
+        assert.deepEqual(
+          f.calls.vote.map((v) => v.id),
+          ['1', '3'],
+        );
+        assert.equal(f.store.item(f.job.id, '2').data.batchApproval, undefined);
+        const repaired = readApprovalBatch(f.file, [f.job.id]);
+        confirmBatch(f.file, [f.job.id], repaired.fingerprint, f.config);
+        await f.run();
+        await f.run();
+        assert.deepEqual(
+          f.calls.vote.map((v) => v.id),
+          ['1', '3', '2'],
+        );
+      }
+    } finally {
+      f.store.close();
+    }
+  }
+});
+
+test('start/continue opens mixed-batch review and completes confirmed successes without retrying errors', async () => {
+  for (const confirmed of [false, true]) {
+    const f = await fixture();
+    try {
+      const extract = f.operations.extract;
+      f.operations.extract = async (id) => {
+        if (id === '2') throw new Error('Unreadable study');
+        return extract(id);
+      };
+      const actions = [],
+        prompts = [];
+      await startScreening(
+        { name: 'Fixture', reviewUrl: f.config.reviewUrl },
+        async (p) => {
+          prompts.push(p);
+          return '';
+        },
+        {
+          databaseFile: f.file,
+          load: async () => f.config,
+          show: () => {},
+          chooseBrowserMode: async () => 'headless',
+          discover: async () => assert.fail('Resume this batch'),
+          run: async () => {
+            actions.push('run');
+            await f.run();
+            return 0;
+          },
+          reviewBatch: async (ids) => {
+            actions.push('review');
+            const snapshot = readApprovalBatch(f.file, ids);
+            return confirmed
+              ? confirmBatch(f.file, ids, snapshot.fingerprint, f.config)
+              : saveBatchWithoutSubmitting(f.file, ids, snapshot.fingerprint, f.config);
+          },
+        },
+      );
+      assert.deepEqual(actions, confirmed ? ['run', 'review', 'run'] : ['run', 'review']);
+      assert.deepEqual(f.calls.api, ['1', '3']);
+      assert.equal(f.calls.vote.length, confirmed ? 2 : 0);
+      assert.equal(prompts.length, confirmed ? 1 : 0);
+      if (confirmed) assert.match(prompts[0], /submission finished.*1 failed studies remain/);
+      assert.equal(f.store.item(f.job.id, '2').state, 'error');
+    } finally {
+      f.store.close();
+    }
+  }
+});
+
+test('invalid responses retain their payload and audit while other studies can be saved', async () => {
+  const f = await fixture({ invalidResponseStudy: '2' });
+  try {
+    await f.run();
+    const failed = f.store.item(f.job.id, '2');
+    assert.equal(failed.state, 'error');
+    const payload = f.store.db
+      .prepare('SELECT * FROM recommendation_payloads WHERE run_id=?')
+      .get(failed.data.recommendationRecord.runId);
+    assert.match(payload.response, /Invalid synthetic response/);
+    const snapshot = readApprovalBatch(f.file, [f.job.id]);
+    saveBatchWithoutSubmitting(f.file, [f.job.id], snapshot.fingerprint, f.config);
+    await f.run();
+    assert.deepEqual(f.calls.api, ['1', '2', '3']);
+    assert.deepEqual(f.calls.vote, []);
+    assert.deepEqual(f.store.item(f.job.id, '2'), failed);
+    assert.deepEqual(
+      f.store.db
+        .prepare('SELECT * FROM recommendation_payloads WHERE run_id=?')
+        .get(failed.data.recommendationRecord.runId),
+      payload,
+    );
+    const [entry] = readUnfinished(f.file, f.config.reviewUrl);
+    assert.equal(entry.item.study_id, '2');
+    assert.equal(entry.hasResponse, true);
+  } finally {
+    f.store.close();
+  }
+});
+
+test('all-failed preparation has no confirmable decisions and never automatically retries', async () => {
+  const f = await fixture();
+  try {
+    let extracts = 0;
+    f.operations.extract = async () => {
+      extracts++;
+      throw new Error('Unreadable citation');
+    };
+    await f.run();
+    assert.equal(extracts, 3);
+    assert.equal(awaitingBatchConfirmation(f.store.items(f.job.id), f.job.mode), false);
+    const snapshot = readApprovalBatch(f.file, [f.job.id]);
+    assert.equal(snapshot.entries.length, 0);
+    assert.equal(snapshot.deferred.length, 3);
+    assert.throws(
+      () => confirmBatch(f.file, [f.job.id], snapshot.fingerprint, f.config),
+      /batch changed/,
+    );
+    assert.equal(pendingScreenings(f.store, { reviewUrl: f.config.reviewUrl }).length, 0);
+    assert.equal(readUnfinished(f.file, f.config.reviewUrl).length, 3);
+    const changedSettings = { ...f.config, configHash: 'new-settings' };
+    assert.deepEqual([...deferredStudyIds(f.store.db, changedSettings.reviewUrl)], ['1', '2', '3']);
+    await f.run();
+    assert.equal(extracts, 3);
+    assert.deepEqual(f.calls.api, []);
+    assert.deepEqual(f.calls.vote, []);
+  } finally {
+    f.store.close();
+  }
+});
 
 test('review-all prepares every decision, persists optional edits, then one confirmation submits the whole batch exactly once', async () => {
   for (const real of [false, true]) {

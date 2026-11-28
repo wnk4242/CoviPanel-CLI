@@ -2,20 +2,8 @@ import { runQueue } from './queue-runner.js';
 import { recoverBeforeClick } from './recovery.js';
 import { isKnownBeforeClick, requiresReview, finishedItem } from './states.js';
 import { preparedItem } from './review-decisions.js';
-
-export function browserDisconnected(error) {
-  const seen = new Set();
-  for (let current = error; current && !seen.has(current); current = current.cause) {
-    seen.add(current);
-    if (
-      /Target (?:page, context or browser|page|context|browser) has been closed|Page crashed|Browser (?:closed|disconnected)|browser has disconnected/i.test(
-        String(current.message || current),
-      )
-    )
-      return true;
-  }
-  return false;
-}
+import { browserDisconnected, deferredPreparation } from './screening-errors.js';
+export { browserDisconnected } from './screening-errors.js';
 
 export function resumeBrowserInterruption(store, job, config, item) {
   if (
@@ -56,6 +44,7 @@ export async function runBrowserQueue({
       .items(job.id)
       .find(
         (item) =>
+          !deferredPreparation(item, job.mode) &&
           !(job.mode === 'review-all'
             ? preparedItem(item, job.mode)
             : finishedItem(item, job.mode)),

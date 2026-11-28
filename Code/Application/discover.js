@@ -12,6 +12,7 @@ import { readProjectHistory, writeProjectLog } from './project-history.js';
 import { discoverUnscreened } from './discovery.js';
 import { showScreen } from './terminal-screen.js';
 import { browserOptions, openReviewBrowser } from './browser-mode.js';
+import { deferredStudyIds } from './screening-errors.js';
 
 const defaultRuntime = {
   activeProfile,
@@ -28,6 +29,7 @@ const defaultRuntime = {
   QueueStore,
   randomUUID,
   savedDecisionIds,
+  deferredStudyIds,
   readProjectHistory,
   showScreen,
   withRecords,
@@ -65,14 +67,16 @@ export async function runDiscovery(
     context = opened.context;
     const page = opened.page;
     const savedStore = new runtime.QueueStore(runtime.databasePath);
-    let saved;
+    let saved, deferred;
     try {
       saved = runtime.savedDecisionIds(savedStore.db, config.reviewUrl);
+      deferred = runtime.deferredStudyIds(savedStore.db, config.reviewUrl);
     } finally {
       savedStore.close();
     }
     const result = await runtime.discoverUnscreened(page, config, {
       savedDecision: (id) => saved.has(id),
+      deferredStudy: (id) => deferred.has(id),
       existingVote: (id) => runtime.existingVote(config, id),
       log,
       chooseCount: async (total) => {

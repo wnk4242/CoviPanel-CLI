@@ -56,6 +56,14 @@ export function inspectStudy(selectors = {}) {
       const nodes = select(root, css);
       return nodes.length === 1 ? text(nodes[0]) : '';
     };
+    // A citation title can itself start with a number such as "#34". The
+    // observed Covidence card uses h3 for its title and a separate ID label.
+    let titleNodes = select(
+      root,
+      selectors.title || '[data-testid="study-title"], [data-testid="citation-title"]',
+    );
+    if (!selectors.title && !titleNodes.length && root.matches('[data-testclass="study"]'))
+      titleNodes = select(root, 'h3');
     // Identity must be a citation label, never the search input or arbitrary body text.
     const idNodes = select(
       root,
@@ -64,6 +72,7 @@ export function inspectStudy(selectors = {}) {
     const ids = [
       ...new Set(
         idNodes
+          .filter((el) => !titleNodes.some((title) => title === el || title.contains(el)))
           .map((el) => text(el).match(/^(?:Study\s*(?:ID\s*)?:?\s*)?#(\d+)\b(?:\s.*)?$/i)?.[1])
           .filter(Boolean),
       ),
@@ -74,15 +83,17 @@ export function inspectStudy(selectors = {}) {
     }
     const cardId = root.getAttribute('data-testid')?.match(/^Study #(\d+)\b/)?.[1];
     if (cardId && cardId !== ids[0]) return fail('Study card ID and visible citation ID disagree.');
-    const title = selectors.title
-      ? one(selectors.title)
-      : one('[data-testid="study-title"], [data-testid="citation-title"]') ||
-        (() => {
-          const headings = select(root, 'h1, h2, h3').filter(
-            (el) => !/^(?:abstract\b|#\d+\b|Study\s*(?:ID)?\s*#)/i.test(text(el)),
-          );
-          return headings.length === 1 ? text(headings[0]) : '';
-        })();
+    const title =
+      selectors.title || titleNodes.length
+        ? titleNodes.length === 1
+          ? text(titleNodes[0])
+          : ''
+        : (() => {
+            const headings = select(root, 'h1, h2, h3').filter(
+              (el) => !/^(?:abstract\b|#\d+\b|Study\s*(?:ID)?\s*#)/i.test(text(el)),
+            );
+            return headings.length === 1 ? text(headings[0]) : '';
+          })();
     if (!title) {
       lastReason = `Study #${ids[0]} has no unique visible title.`;
       continue;

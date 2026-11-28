@@ -86,6 +86,36 @@ test('read-only browser checks', async (t) => {
     await page.locator('section').evaluate((el) => el.remove());
     assert.equal((await page.evaluate(inspectStudy, {})).ready, false);
   });
+  await t.test('keeps numbered citation titles separate from visible study IDs', async () => {
+    const title = '#34 Synthetic conference abstract title';
+    await page.setContent(
+      titleOnlyFixture('113', '<div data-testid="abstract">Synthetic abstract.</div>')
+        .replace('Study #113 Title 113', `Study #113 ${title}`)
+        .replace('<h3>Title 113</h3>', `<h3><span>${title}</span></h3>`),
+    );
+    for (const selectors of [{}, { title: 'h3' }]) {
+      const study = await page.evaluate(inspectStudy, selectors);
+      assert.equal(study.ready, true);
+      assert.equal(study.studyId, '113');
+      assert.equal(study.title, title);
+      assert.equal(study.abstract, 'Synthetic abstract.');
+    }
+    await page.locator('h3').evaluate((el) => el.setAttribute('data-testid', 'study-title'));
+    assert.equal((await page.evaluate(inspectStudy, {})).studyId, '113');
+    await page.locator('[data-testclass="study"]').evaluate((el) => {
+      el.insertAdjacentHTML('beforeend', '<p>#999 - Another citation</p>');
+    });
+    assert.equal((await page.evaluate(inspectStudy, {})).ready, false);
+    await page
+      .locator('p')
+      .last()
+      .evaluate((el) => el.remove());
+    await page
+      .locator('p')
+      .first()
+      .evaluate((el) => el.remove());
+    assert.equal((await page.evaluate(inspectStudy, {})).ready, false);
+  });
   await t.test(
     'extracts the observed demo card structure and follows dynamic aria-controls',
     async () => {
