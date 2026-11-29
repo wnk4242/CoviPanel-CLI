@@ -17,6 +17,7 @@ import { openDatabase, SCHEMA_VERSION } from './database.js';
 import { acquireWorkerLock } from './queue-store.js';
 import { projectLocation, readProject } from './projects.js';
 import { reviewKey } from './project-history.js';
+import { savedItemResolver } from './sync-saved-items.js';
 import { hash } from './profiles.js';
 
 // Exported caches and process locks are derived/temporary. All durable project
@@ -268,6 +269,7 @@ export async function backupProject(
 
 // Restore is additive. Identical records are idempotent; a divergent existing
 // record aborts the transaction, so an older backup cannot roll back newer votes.
+// Coordinated sync alone may reconcile an audited recommended-to-saved update.
 // Integer audit IDs are local database identities and are reassigned on import.
 export async function restoreProjectBackup(
   file,
@@ -276,6 +278,7 @@ export async function restoreProjectBackup(
     root = projectsDir,
     keepExistingSettings = false,
     workerLockHeld = false,
+    reconcileSavedUpdates = false,
   } = {},
 ) {
   const archive = validateProjectBackup(JSON.parse(await readFile(file, 'utf8')));
@@ -355,6 +358,7 @@ export async function restoreProjectBackup(
             throw new Error(conflict);
         }
     }
+    let resolveSavedItem;
     for (const [name, keys] of Object.entries(tables)) {
       const columns = db
         .prepare(`PRAGMA table_info(${name})`)
@@ -374,10 +378,21 @@ export async function restoreProjectBackup(
           )
           .get(...lookup.map((column) => row[column]));
         if (existing) {
-          if (used.some((column) => existing[column] !== row[column]))
+          if (used.some((column) => existing[column] !== row[column])) {
+            if (name === 'items' && reconcileSavedUpdates) {
+              resolveSavedItem ||= savedItemResolver(db, archive);
+              const resolved = resolveSavedItem(existing, row);
+              if (resolved) {
+                db.prepare(
+                  'UPDATE items SET state=?,data=?,updated_at=? WHERE job_id=? AND study_id=?',
+                ).run(resolved.state, resolved.data, resolved.updated_at, row.job_id, row.study_id);
+                continue;
+              }
+            }
             throw new Error(
               `Existing ${name} record differs. Restore to a separate recovery location for inspection.`,
             );
+          }
           continue;
         }
         db.prepare(

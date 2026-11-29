@@ -1,6 +1,6 @@
 {
   "name": "covipanel-cli",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "Local Covidence screening worker with audited decisions and persistent queues",
@@ -24,7 +24,8 @@
     "format:check": "prettier --config ../Code/Tools/Config/.prettierrc.json --check \"../Code/**/*.js\" \"../Code/**/*.mjs\"",
     "lint": "node ../Code/Tools/lint.mjs",
     "check:types": "tsc --project ../Code/Tools/Config/jsconfig.json",
-    "check": "npm run format:check && npm run lint && npm run check:types && npm test"
+    "check": "npm run format:check && npm run lint && npm run check:types && npm test",
+    "sync:records": "node ../Code/Tools/sync-screening-records.mjs"
   },
   "dependencies": {
     "dotenv": "^17.4.2",

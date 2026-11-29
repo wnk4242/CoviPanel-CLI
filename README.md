@@ -1,6 +1,6 @@
 # CoviPanel Command-line Edition
 
-**Title and abstract screening in Covidence · Version 1.2.0**
+**Title and abstract screening in Covidence · Version 1.3.0**
 
 CoviPanel supports title and abstract screening in Covidence for librarians, information specialists, and researchers conducting systematic reviews. The Windows command-line application combines artificial intelligence (AI) recommendations with researcher review, explicit submission confirmation, and a local decision history.
 
@@ -56,6 +56,12 @@ Windows, **Node.js 22.13 or newer**, Covidence access, and an OpenAI API key are
 4. Save the eligibility criteria and model settings before starting the screening workflow.
 
 Fictional examples are available in [examples/demo](examples/demo/README.md) for demonstration purposes.
+
+## Synchronizing a private backup
+
+Version 1.3 adds a [folder-to-folder sync command](docs/sync.md) for a working copy and a private backup. It rehearses record merges, synchronizes the latest saved project settings, exports both histories, and retains verified recovery backups. A batch synced while prepared can later be saved with **S** and synced again without losing the save or researcher edits. Conflicting edits and vote evidence still stop synchronization.
+
+Sync does not submit Covidence votes or request AI recommendations. Backup copies contain private research records and API configuration; browser sessions and installed runtimes remain machine-specific.
 
 ## Research use and data handling
 
